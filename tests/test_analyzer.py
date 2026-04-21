@@ -191,7 +191,7 @@ class TestDataAnalyzer(unittest.TestCase):
 
         analyzer2 = DataAnalyzer(df, date_format="%Y-%m-%d")
         result2 = analyzer2.analyze()
-        self.assertNotEqual(result2["columns"]["custom_date"]["inferred_type"], "datetime")
+        self.assertEqual(result2["columns"]["custom_date"]["inferred_type"], "datetime")
 
     def test_numeric_column_detection(self):
         """测试数值列检测"""
@@ -362,6 +362,127 @@ class TestDataAnalyzerEdgeCases(unittest.TestCase):
         self.assertEqual(text_stats["max_length"], 3)
         self.assertEqual(text_stats["mean_length"], 3.0)
         self.assertEqual(text_stats["median_length"], 3.0)
+
+
+class TestDataAnalyzerMixedDates(unittest.TestCase):
+    """混合日期格式测试"""
+
+    def test_mixed_date_formats_detection(self):
+        """测试混合日期格式检测"""
+        data = {
+            "mixed_dates": [
+                "2023-01-15",
+                "2023/01/16",
+                "2023年01月17日",
+                "17-01-2023",
+                "18/01/2023",
+                "2023-01-19 10:30:00",
+                "2023.01.20",
+                "2023/01/21 14:45:30",
+                "01-22-2023",
+                "2023-01-23"
+            ]
+        }
+        df = pd.DataFrame(data)
+        analyzer = DataAnalyzer(df)
+        result = analyzer.analyze()
+
+        self.assertEqual(result["columns"]["mixed_dates"]["inferred_type"], "datetime")
+
+    def test_mixed_date_formats_parsing(self):
+        """测试混合日期格式解析统计"""
+        data = {
+            "mixed_dates": [
+                "2023-01-15",
+                "2023/01/16",
+                "2023年01月17日",
+                "17-01-2023",
+                "18/01/2023",
+                "2023-01-19 10:30:00",
+                "2023.01.20",
+                "2023/01/21 14:45:30",
+                "01-22-2023",
+                "2023-01-23"
+            ]
+        }
+        df = pd.DataFrame(data)
+        analyzer = DataAnalyzer(df)
+        result = analyzer.analyze()
+
+        datetime_stats = result["columns"]["mixed_dates"]["datetime_stats"]
+        self.assertEqual(datetime_stats["count"], 10)
+
+
+class TestDataAnalyzerEmptyColumn(unittest.TestCase):
+    """空列处理测试"""
+
+    def test_empty_column_is_marked(self):
+        """测试空列被正确标记"""
+        data = {
+            "normal": [1, 2, 3],
+            "empty": [np.nan, np.nan, np.nan]
+        }
+        df = pd.DataFrame(data)
+        analyzer = DataAnalyzer(df)
+        result = analyzer.analyze()
+
+        self.assertTrue(result["columns"]["empty"].get("is_empty", False))
+        self.assertEqual(result["columns"]["empty"]["inferred_type"], "unknown")
+
+    def test_empty_column_skips_stats(self):
+        """测试空列跳过统计计算"""
+        data = {
+            "empty": [np.nan, np.nan, np.nan]
+        }
+        df = pd.DataFrame(data)
+        analyzer = DataAnalyzer(df)
+        result = analyzer.analyze()
+
+        empty_col = result["columns"]["empty"]
+        self.assertNotIn("missing_ratio", empty_col)
+        self.assertNotIn("unique_count", empty_col)
+        self.assertNotIn("numeric_stats", empty_col)
+        self.assertNotIn("text_stats", empty_col)
+
+
+class TestDataAnalyzerTextLength(unittest.TestCase):
+    """文本长度统计测试"""
+
+    def test_text_length_stats(self):
+        """测试文本长度统计"""
+        data = {
+            "text_col": ["a", "bb", "ccc", "dddd", "eeeee", "ffffff"]
+        }
+        df = pd.DataFrame(data)
+        analyzer = DataAnalyzer(df)
+        result = analyzer.analyze()
+
+        text_stats = result["columns"]["text_col"]["text_stats"]
+        self.assertEqual(text_stats["count"], 6)
+        self.assertEqual(text_stats["min_length"], 1)
+        self.assertEqual(text_stats["max_length"], 6)
+        self.assertAlmostEqual(text_stats["mean_length"], 3.5, places=1)
+        self.assertAlmostEqual(text_stats["median_length"], 3.5, places=1)
+
+    def test_text_with_varied_lengths(self):
+        """测试不同长度的文本"""
+        data = {
+            "text_col": [
+                "short",
+                "a bit longer text",
+                "",
+                "x",
+                "this is a much longer text example for testing"
+            ]
+        }
+        df = pd.DataFrame(data)
+        analyzer = DataAnalyzer(df)
+        result = analyzer.analyze()
+
+        text_stats = result["columns"]["text_col"]["text_stats"]
+        self.assertEqual(text_stats["count"], 5)
+        self.assertEqual(text_stats["min_length"], 0)
+        self.assertEqual(text_stats["max_length"], 46)
 
 
 if __name__ == "__main__":

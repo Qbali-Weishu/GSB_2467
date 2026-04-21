@@ -172,48 +172,99 @@ class DataAnalyzer:
 
         return "text"
 
-    def _detect_date_format(self, sample_data: pd.Series) -> Optional[str]:
+    def _parse_dates_multi_format(self, col_data: pd.Series) -> pd.Series:
         """
-        采样检测日期格式
+        使用多种格式尝试解析日期
         
         Args:
-            sample_data: 样本数据
+            col_data: 列数据（已删除空值）
         
         Returns:
-            检测到的日期格式字符串，如果未检测到则返回None
+            解析后的日期时间 Series，未解析成功的为 NaT
         """
-        if len(sample_data) == 0:
-            return None
-
+        if len(col_data) == 0:
+            return pd.Series([], dtype='datetime64[ns]')
+        
+        total_count = len(col_data)
+        result = pd.Series([pd.NaT] * total_count, index=col_data.index)
+        
         if self.date_format:
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
-                    pd.to_datetime(sample_data, format=self.date_format, errors="raise")
-                return self.date_format
+                    parsed = pd.to_datetime(col_data, format=self.date_format, errors="coerce")
+                not_na_mask = parsed.notna()
+                result.loc[not_na_mask] = parsed.loc[not_na_mask]
             except (ValueError, TypeError):
-                return None
-
+                pass
+        
+        unparsed_mask = result.isna()
+        if not unparsed_mask.any():
+            return result
+        
+        remaining_indices = col_data.index[unparsed_mask]
+        remaining_data = col_data.loc[remaining_indices]
+        
         for fmt in self.COMMON_DATE_FORMATS:
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
-                    pd.to_datetime(sample_data, format=fmt, errors="raise")
-                return fmt
+                    parsed = pd.to_datetime(remaining_data, format=fmt, errors="coerce")
+                
+                newly_parsed = parsed.notna()
+                if newly_parsed.any():
+                    result.loc[remaining_indices[newly_parsed]] = parsed.loc[newly_parsed]
+                
+                unparsed_mask = result.isna()
+                if not unparsed_mask.any():
+                    return result
+                
+                remaining_indices = col_data.index[unparsed_mask]
+                remaining_data = col_data.loc[remaining_indices]
+                    
             except (ValueError, TypeError):
                 continue
-
-        try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                pd.to_datetime(sample_data, errors="raise")
-            return None
-        except (ValueError, TypeError, KeyError):
-            return None
+        
+        unparsed_mask = result.isna()
+        if unparsed_mask.any():
+            remaining_indices = col_data.index[unparsed_mask]
+            remaining_data = col_data.loc[remaining_indices]
+            
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    parsed = pd.to_datetime(remaining_data, errors="coerce")
+                
+                newly_parsed = parsed.notna()
+                if newly_parsed.any():
+                    result.loc[remaining_indices[newly_parsed]] = parsed.loc[newly_parsed]
+            except (ValueError, TypeError):
+                pass
+        
+        unparsed_mask = result.isna()
+        if unparsed_mask.any():
+            remaining_indices = col_data.index[unparsed_mask]
+            remaining_data = col_data.loc[remaining_indices]
+            
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    parsed = pd.to_datetime(remaining_data, dayfirst=True, errors="coerce")
+                
+                newly_parsed = parsed.notna()
+                if newly_parsed.any():
+                    result.loc[remaining_indices[newly_parsed]] = parsed.loc[newly_parsed]
+            except (ValueError, TypeError):
+                pass
+        
+        return result.dropna()
 
     def _is_datetime_column(self, col_data: pd.Series) -> bool:
         """
         判断列是否为日期时间类型
+        
+        使用 _parse_dates_multi_format 方法尝试多种格式解析日期，
+        累计成功比例 >= 80% 则判定为日期列，支持混合格式。
         
         Args:
             col_data: 列数据（已删除空值）
@@ -225,12 +276,16 @@ class DataAnalyzer:
             return False
 
         sample_data = col_data.head(100)
+        total_count = len(sample_data)
         
-        detected_format = self._detect_date_format(sample_data)
+        if total_count == 0:
+            return False
         
-        if detected_format is not None or self._detected_date_format is not None:
-            if detected_format:
-                self._detected_date_format = detected_format
+        parsed = self._parse_dates_multi_format(sample_data)
+        success_count = len(parsed)
+        success_ratio = success_count / total_count
+        
+        if success_ratio >= 0.8:
             return True
         
         return False
@@ -396,36 +451,7 @@ class DataAnalyzer:
                 "detected_format": self._detected_date_format
             }
 
-        datetime_data = None
-        
-        if self._detected_date_format:
-            try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    datetime_data = pd.to_datetime(non_na_data, format=self._detected_date_format, errors="coerce").dropna()
-            except:
-                pass
-        
-        if datetime_data is None or len(datetime_data) == 0:
-            for fmt in self.COMMON_DATE_FORMATS:
-                try:
-                    with warnings.catch_warnings():
-                        warnings.simplefilter("ignore")
-                        temp_data = pd.to_datetime(non_na_data, format=fmt, errors="coerce").dropna()
-                    if len(temp_data) == len(non_na_data):
-                        datetime_data = temp_data
-                        self._detected_date_format = fmt
-                        break
-                except:
-                    continue
-        
-        if datetime_data is None or len(datetime_data) == 0:
-            try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    datetime_data = pd.to_datetime(non_na_data, errors="coerce").dropna()
-            except:
-                datetime_data = pd.Series([])
+        datetime_data = self._parse_dates_multi_format(non_na_data)
 
         if len(datetime_data) == 0:
             return {

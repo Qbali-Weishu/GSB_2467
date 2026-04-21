@@ -5,9 +5,31 @@ from datetime import datetime
 class ReportGenerator:
     """报告生成器，将分析结果转换为可读的报告格式"""
 
+    MAX_VALUE_LENGTH = 50
+
     def __init__(self, analysis_result: Dict[str, Any], file_info: Optional[Dict[str, Any]] = None):
         self.analysis = analysis_result
         self.file_info = file_info or {}
+
+    def _truncate_value(self, value: Any, max_length: int = 50) -> str:
+        """
+        截断长值，超过指定长度则添加省略号
+        
+        Args:
+            value: 要截断的值
+            max_length: 最大长度
+        
+        Returns:
+            截断后的字符串
+        """
+        if value is None:
+            return "None"
+        
+        s = str(value)
+        if len(s) <= max_length:
+            return s
+        
+        return s[:max_length] + "..."
 
     def generate(self, format_type: str = "markdown") -> str:
         """
@@ -89,13 +111,7 @@ class ReportGenerator:
             lines.append("")
             
             if col_info.get("is_empty", False):
-                lines.append("⚠️ **此列为空列（全为空值）**")
-                lines.append("")
-                lines.append("| 属性 | 数值 |")
-                lines.append("|------|------|")
-                lines.append(f"| 数据类型 | {col_info.get('dtype', 'N/A')} |")
-                lines.append(f"| 推断类型 | {self._format_inferred_type(col_info.get('inferred_type', 'unknown'))} |")
-                lines.append(f"| 总行数 | {col_info.get('total_count', 0):,} |")
+                lines.append("⚠️ **空列**（全为空值）")
                 lines.append("")
                 lines.append("---")
                 lines.append("")
@@ -117,7 +133,8 @@ class ReportGenerator:
 
             sample_values = col_info.get("sample_values", [])
             if sample_values:
-                lines.append(f"**样本值**: {', '.join(str(v) for v in sample_values[:5])}")
+                truncated_values = [self._truncate_value(v) for v in sample_values[:5]]
+                lines.append(f"**样本值**: {', '.join(truncated_values)}")
                 lines.append("")
 
             inferred_type = col_info.get("inferred_type")
@@ -287,11 +304,7 @@ class ReportGenerator:
             lines.append("")
             
             if col_info.get("is_empty", False):
-                lines.append("⚠️  此列为空列（全为空值）")
-                lines.append("")
-                lines.append(f"  数据类型:     {col_info.get('dtype', 'N/A')}")
-                lines.append(f"  推断类型:     {self._format_inferred_type(col_info.get('inferred_type', 'unknown'))}")
-                lines.append(f"  总行数:       {col_info.get('total_count', 0):,}")
+                lines.append("⚠️  空列（全为空值）")
                 lines.append("")
                 continue
             
@@ -308,7 +321,8 @@ class ReportGenerator:
 
             sample_values = col_info.get("sample_values", [])
             if sample_values:
-                lines.append(f"样本值: {', '.join(str(v) for v in sample_values[:5])}")
+                truncated_values = [self._truncate_value(v) for v in sample_values[:5]]
+                lines.append(f"样本值: {', '.join(truncated_values)}")
                 lines.append("")
 
             inferred_type = col_info.get("inferred_type")
@@ -447,19 +461,30 @@ class ReportGenerator:
             return f"{value_gb:.2f} GB"
 
     def _format_number(self, value: Any) -> str:
-        """格式化数字"""
+        """
+        格式化数字，统一风格
+        
+        规则：
+        - None -> N/A
+        - 整数 -> 千分位格式（如 1,234）
+        - 浮点数 -> 千分位格式，保留4位小数（如 1,234.5678）
+        - 极大/极小值 -> 用科学计数法，但统一6位有效数字
+        """
         if value is None:
             return "N/A"
         try:
             num = float(value)
-            if abs(num) < 1e-6 and num != 0:
+            
+            if num == 0:
+                return "0.0000"
+            
+            if isinstance(value, int) or (isinstance(value, float) and num.is_integer()):
+                return f"{int(num):,}"
+            
+            if abs(num) >= 1e9 or (abs(num) < 1e-6 and num != 0):
                 return f"{num:.6e}"
-            elif abs(num) >= 1e6:
-                return f"{num:,.2f}"
-            elif abs(num) < 0.001 and num != 0:
-                return f"{num:.6f}"
-            else:
-                return f"{num:.4f}"
+            
+            return f"{num:,.4f}"
         except (TypeError, ValueError):
             return str(value)
 
