@@ -20,6 +20,7 @@ def main():
   data-profiler data.xlsx --format markdown --sheet 0
   data-profiler data.csv --output report.md
   data-profiler data.csv --encoding gbk
+  data-profiler data.csv --date-format "%Y-%m-%d"
         """
     )
 
@@ -43,13 +44,19 @@ def main():
     parser.add_argument(
         "-s", "--sheet",
         default=0,
-        help="Excel文件的工作表名称或索引（默认: 0，即第一个工作表）"
+        help="Excel文件的工作表名称或索引（默认: 0，即第一个工作表）。使用 'list' 可查看所有工作表"
     )
 
     parser.add_argument(
         "-e", "--encoding",
         default="utf-8",
         help="CSV文件的编码格式（默认: utf-8）"
+    )
+
+    parser.add_argument(
+        "-d", "--date-format",
+        default=None,
+        help="日期格式字符串（如: %%Y-%%m-%%d, %%Y/%%m/%%d 等），不指定则自动识别"
     )
 
     parser.add_argument(
@@ -66,7 +73,8 @@ def main():
             format_type=args.format,
             output_path=args.output,
             sheet_name=args.sheet,
-            encoding=args.encoding
+            encoding=args.encoding,
+            date_format=args.date_format
         )
     except Exception as e:
         print(f"错误: {e}", file=sys.stderr)
@@ -78,7 +86,8 @@ def run_profiler(
     format_type: str = "text",
     output_path: Optional[str] = None,
     sheet_name: str = "0",
-    encoding: str = "utf-8"
+    encoding: str = "utf-8",
+    date_format: Optional[str] = None
 ):
     """
     执行数据画像分析
@@ -87,8 +96,9 @@ def run_profiler(
         file_path: 数据文件路径
         format_type: 输出格式 ('text' 或 'markdown')
         output_path: 输出文件路径，None则输出到stdout
-        sheet_name: Excel工作表名称或索引
+        sheet_name: Excel工作表名称或索引，使用 'list' 可查看所有工作表
         encoding: CSV文件编码
+        date_format: 日期格式字符串
     """
     file_path_obj = Path(file_path)
 
@@ -98,9 +108,21 @@ def run_profiler(
     if not file_path_obj.is_file():
         raise ValueError(f"路径不是文件: {file_path}")
 
-    print(f"正在读取文件: {file_path} ...", file=sys.stderr)
-
     data_parser = DataParser(file_path)
+
+    # 如果是Excel文件且指定了 list，显示所有工作表名称
+    ext = file_path_obj.suffix.lower()
+    if ext in [".xlsx", ".xls"] and str(sheet_name).lower() == "list":
+        sheet_names = data_parser.get_sheet_names()
+        print("\nExcel工作表列表:")
+        print("-" * 40)
+        for i, name in enumerate(sheet_names):
+            print(f"  [{i}] {name}")
+        print("-" * 40)
+        print(f"\n使用方式: data-profiler {file_path} --sheet 0 或 --sheet '{sheet_names[0] if sheet_names else 'Sheet1'}'")
+        return
+
+    print(f"正在读取文件: {file_path} ...", file=sys.stderr)
     file_info = data_parser.get_file_info()
 
     try:
@@ -112,7 +134,7 @@ def run_profiler(
 
     print(f"正在分析数据，共 {len(df):,} 行，{len(df.columns)} 列 ...", file=sys.stderr)
 
-    analyzer = DataAnalyzer(df)
+    analyzer = DataAnalyzer(df, date_format=date_format)
     analysis_result = analyzer.analyze()
 
     print(f"正在生成报告 ...", file=sys.stderr)

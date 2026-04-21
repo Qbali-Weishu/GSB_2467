@@ -51,7 +51,7 @@ class ReportGenerator:
         lines.append(f"| 总单元格数 | {summary.get('total_cells', 0):,} |")
         lines.append(f"| 缺失单元格数 | {summary.get('total_missing_cells', 0):,} |")
         lines.append(f"| 缺失比例 | {self._format_percent(summary.get('missing_ratio', 0))} |")
-        lines.append(f"| 内存占用 | {summary.get('memory_usage', 0):.2f} MB |")
+        lines.append(f"| 内存占用 | {self._format_memory_usage(summary.get('memory_usage', 0))} |")
         lines.append("")
 
         dtype_counts = summary.get("dtype_counts", {})
@@ -220,7 +220,7 @@ class ReportGenerator:
         lines.append(f"总单元格数:      {summary.get('total_cells', 0):,}")
         lines.append(f"缺失单元格数:    {summary.get('total_missing_cells', 0):,}")
         lines.append(f"缺失比例:        {self._format_percent(summary.get('missing_ratio', 0))}")
-        lines.append(f"内存占用:        {summary.get('memory_usage', 0):.2f} MB")
+        lines.append(f"内存占用:        {self._format_memory_usage(summary.get('memory_usage', 0))}")
         lines.append("")
 
         dtype_counts = summary.get("dtype_counts", {})
@@ -349,6 +349,40 @@ class ReportGenerator:
         if value is None:
             return "N/A"
         return f"{value * 100:.2f}%"
+
+    def _format_memory_usage(self, value_mb: float) -> str:
+        """
+        格式化内存占用，动态调整小数位数
+        
+        Args:
+            value_mb: 内存占用（MB）
+        
+        Returns:
+            格式化后的字符串
+        """
+        if value_mb is None or value_mb == 0:
+            return "0.00 MB"
+        
+        # 小于 0.001 MB，转换为 KB
+        if value_mb < 0.001:
+            value_kb = value_mb * 1024
+            if value_kb < 0.001:
+                value_bytes = value_kb * 1024
+                return f"{value_bytes:.2f} B"
+            return f"{value_kb:.4f} KB"
+        # 小于 0.01 MB，显示 4 位小数
+        elif value_mb < 0.01:
+            return f"{value_mb:.4f} MB"
+        # 小于 0.1 MB，显示 3 位小数
+        elif value_mb < 0.1:
+            return f"{value_mb:.3f} MB"
+        # 小于 1000 MB，显示 2 位小数
+        elif value_mb < 1000:
+            return f"{value_mb:.2f} MB"
+        # 大于等于 1000 MB，转换为 GB
+        else:
+            value_gb = value_mb / 1024
+            return f"{value_gb:.2f} GB"
 
     def _format_number(self, value: Any) -> str:
         """格式化数字"""
