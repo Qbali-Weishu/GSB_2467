@@ -214,8 +214,35 @@ class ReportGenerator:
                     lines.append(f"| 时间跨度 | {datetime_stats.get('range_days', 0):.1f} 天 |")
                 if datetime_stats.get("frequency"):
                     lines.append(f"| 推断频率 | {datetime_stats.get('frequency', 'N/A')} |")
-                if datetime_stats.get("detected_format"):
-                    lines.append(f"| 检测格式 | `{datetime_stats.get('detected_format')}` |")
+                
+                is_mixed = datetime_stats.get("is_mixed_format", False)
+                detected_format = datetime_stats.get("detected_format")
+                detected_formats = datetime_stats.get("detected_formats", {})
+                
+                if is_mixed:
+                    lines.append(f"| 格式类型 | 混合格式 |")
+                elif detected_format:
+                    lines.append(f"| 检测格式 | `{detected_format}` |")
+                
+                if detected_formats and len(detected_formats) > 0:
+                    lines.append("")
+                    lines.append("**检测到的格式分布**:")
+                    lines.append("")
+                    lines.append("| 格式 | 成功解析数 |")
+                    lines.append("|------|------------|")
+                    sorted_formats = sorted(
+                        [(k, v) for k, v in detected_formats.items() if k not in ["auto", "dayfirst"]],
+                        key=lambda x: x[1],
+                        reverse=True
+                    )
+                    for fmt, count in sorted_formats:
+                        lines.append(f"| `{fmt}` | {count:,} |")
+                    
+                    for fmt in ["auto", "dayfirst"]:
+                        if fmt in detected_formats:
+                            fmt_label = "自动推断" if fmt == "auto" else "日期优先模式"
+                            lines.append(f"| {fmt_label} | {detected_formats[fmt]:,} |")
+                
                 lines.append("")
 
             elif inferred_type == "text":
@@ -391,8 +418,32 @@ class ReportGenerator:
                     lines.append(f"  时间跨度:    {datetime_stats.get('range_days', 0):.1f} 天")
                 if datetime_stats.get("frequency"):
                     lines.append(f"  推断频率:    {datetime_stats.get('frequency', 'N/A')}")
-                if datetime_stats.get("detected_format"):
-                    lines.append(f"  检测格式:    {datetime_stats.get('detected_format')}")
+                
+                is_mixed = datetime_stats.get("is_mixed_format", False)
+                detected_format = datetime_stats.get("detected_format")
+                detected_formats = datetime_stats.get("detected_formats", {})
+                
+                if is_mixed:
+                    lines.append(f"  格式类型:    混合格式")
+                elif detected_format:
+                    lines.append(f"  检测格式:    {detected_format}")
+                
+                if detected_formats and len(detected_formats) > 0:
+                    lines.append("")
+                    lines.append("  检测到的格式分布:")
+                    sorted_formats = sorted(
+                        [(k, v) for k, v in detected_formats.items() if k not in ["auto", "dayfirst"]],
+                        key=lambda x: x[1],
+                        reverse=True
+                    )
+                    for fmt, count in sorted_formats:
+                        lines.append(f"    {fmt}: {count:,} 条")
+                    
+                    for fmt in ["auto", "dayfirst"]:
+                        if fmt in detected_formats:
+                            fmt_label = "自动推断" if fmt == "auto" else "日期优先模式"
+                            lines.append(f"    {fmt_label}: {detected_formats[fmt]:,} 条")
+                
                 lines.append("")
 
             elif inferred_type == "text":

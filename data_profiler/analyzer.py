@@ -36,6 +36,8 @@ class DataAnalyzer:
         self.date_format = date_format
         self.outlier_method = outlier_method
         self._detected_date_format: Optional[str] = None
+        self._detected_date_formats: Dict[str, int] = {}
+        self._is_mixed_date_format: bool = False
 
     def analyze(self) -> Dict[str, Any]:
         """
@@ -172,12 +174,13 @@ class DataAnalyzer:
 
         return "text"
 
-    def _parse_dates_multi_format(self, col_data: pd.Series) -> pd.Series:
+    def _parse_dates_multi_format(self, col_data: pd.Series, track_formats: bool = False) -> pd.Series:
         """
         使用多种格式尝试解析日期
         
         Args:
             col_data: 列数据（已删除空值）
+            track_formats: 是否跟踪解析格式
         
         Returns:
             解析后的日期时间 Series，未解析成功的为 NaT
@@ -188,36 +191,52 @@ class DataAnalyzer:
         total_count = len(col_data)
         result = pd.Series([pd.NaT] * total_count, index=col_data.index)
         
+        if track_formats:
+            self._detected_date_formats = {}
+            self._detected_date_format = None
+            self._is_mixed_date_format = False
+        
         if self.date_format:
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
                     parsed = pd.to_datetime(col_data, format=self.date_format, errors="coerce")
                 not_na_mask = parsed.notna()
-                result.loc[not_na_mask] = parsed.loc[not_na_mask]
+                success_count = not_na_mask.sum()
+                if success_count > 0:
+                    result.loc[not_na_mask] = parsed.loc[not_na_mask]
+                    if track_formats:
+                        self._detected_date_formats[self.date_format] = success_count
             except (ValueError, TypeError):
                 pass
         
         unparsed_mask = result.isna()
         if not unparsed_mask.any():
-            return result
+            if track_formats and len(self._detected_date_formats) == 1:
+                self._detected_date_format = next(iter(self._detected_date_formats.keys()))
+            return result.dropna()
         
         remaining_indices = col_data.index[unparsed_mask]
         remaining_data = col_data.loc[remaining_indices]
         
         for fmt in self.COMMON_DATE_FORMATS:
+            if not unparsed_mask.any():
+                break
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
                     parsed = pd.to_datetime(remaining_data, format=fmt, errors="coerce")
                 
                 newly_parsed = parsed.notna()
-                if newly_parsed.any():
+                success_count = newly_parsed.sum()
+                if success_count > 0:
                     result.loc[remaining_indices[newly_parsed]] = parsed.loc[newly_parsed]
+                    if track_formats:
+                        self._detected_date_formats[fmt] = self._detected_date_formats.get(fmt, 0) + success_count
                 
                 unparsed_mask = result.isna()
                 if not unparsed_mask.any():
-                    return result
+                    break
                 
                 remaining_indices = col_data.index[unparsed_mask]
                 remaining_data = col_data.loc[remaining_indices]
@@ -236,8 +255,11 @@ class DataAnalyzer:
                     parsed = pd.to_datetime(remaining_data, errors="coerce")
                 
                 newly_parsed = parsed.notna()
-                if newly_parsed.any():
+                success_count = newly_parsed.sum()
+                if success_count > 0:
                     result.loc[remaining_indices[newly_parsed]] = parsed.loc[newly_parsed]
+                    if track_formats:
+                        self._detected_date_formats["auto"] = self._detected_date_formats.get("auto", 0) + success_count
             except (ValueError, TypeError):
                 pass
         
@@ -252,10 +274,28 @@ class DataAnalyzer:
                     parsed = pd.to_datetime(remaining_data, dayfirst=True, errors="coerce")
                 
                 newly_parsed = parsed.notna()
-                if newly_parsed.any():
+                success_count = newly_parsed.sum()
+                if success_count > 0:
                     result.loc[remaining_indices[newly_parsed]] = parsed.loc[newly_parsed]
+                    if track_formats:
+                        self._detected_date_formats["dayfirst"] = self._detected_date_formats.get("dayfirst", 0) + success_count
             except (ValueError, TypeError):
                 pass
+        
+        if track_formats and self._detected_date_formats:
+            formats_used = [k for k in self._detected_date_formats.keys() if k not in ["auto", "dayfirst"]]
+            if len(formats_used) == 1:
+                self._detected_date_format = formats_used[0]
+                self._is_mixed_date_format = False
+            elif len(formats_used) > 1:
+                sorted_formats = sorted(
+                    [(k, v) for k, v in self._detected_date_formats.items() if k not in ["auto", "dayfirst"]],
+                    key=lambda x: x[1],
+                    reverse=True
+                )
+                if sorted_formats:
+                    self._detected_date_format = sorted_formats[0][0]
+                self._is_mixed_date_format = True
         
         return result.dropna()
 
@@ -281,7 +321,7 @@ class DataAnalyzer:
         if total_count == 0:
             return False
         
-        parsed = self._parse_dates_multi_format(sample_data)
+        parsed = self._parse_dates_multi_format(sample_data, track_formats=True)
         success_count = len(parsed)
         success_ratio = success_count / total_count
         
@@ -448,10 +488,12 @@ class DataAnalyzer:
                 "max": None,
                 "range_days": None,
                 "frequency": None,
-                "detected_format": self._detected_date_format
+                "detected_format": self._detected_date_format,
+                "is_mixed_format": self._is_mixed_date_format,
+                "detected_formats": self._detected_date_formats.copy() if self._detected_date_formats else {}
             }
 
-        datetime_data = self._parse_dates_multi_format(non_na_data)
+        datetime_data = self._parse_dates_multi_format(non_na_data, track_formats=True)
 
         if len(datetime_data) == 0:
             return {
@@ -460,7 +502,9 @@ class DataAnalyzer:
                 "max": None,
                 "range_days": None,
                 "frequency": None,
-                "detected_format": self._detected_date_format
+                "detected_format": self._detected_date_format,
+                "is_mixed_format": self._is_mixed_date_format,
+                "detected_formats": self._detected_date_formats.copy() if self._detected_date_formats else {}
             }
 
         sorted_dates = datetime_data.sort_values()
@@ -477,5 +521,7 @@ class DataAnalyzer:
             "max": str(sorted_dates.iloc[-1]),
             "range_days": float(date_range.total_seconds() / (24 * 3600)),
             "frequency": freq,
-            "detected_format": self._detected_date_format
+            "detected_format": self._detected_date_format,
+            "is_mixed_format": self._is_mixed_date_format,
+            "detected_formats": self._detected_date_formats.copy() if self._detected_date_formats else {}
         }
