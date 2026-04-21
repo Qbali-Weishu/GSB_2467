@@ -1,7 +1,7 @@
 import pandas as pd
 import numpy as np
 import warnings
-from typing import Dict, List, Any, Optional
+from typing import Dict, List, Any, Optional, Tuple
 
 
 class DataAnalyzer:
@@ -25,10 +25,17 @@ class DataAnalyzer:
         "%Y年%m月%d日 %H:%M:%S",
     ]
 
-    def __init__(self, df: pd.DataFrame, date_format: Optional[str] = None):
+    def __init__(
+        self, 
+        df: pd.DataFrame, 
+        date_format: Optional[str] = None,
+        outlier_method: str = "iqr"
+    ):
         self.df = df
         self._analysis_result = None
         self.date_format = date_format
+        self.outlier_method = outlier_method
+        self._detected_date_format: Optional[str] = None
 
     def analyze(self) -> Dict[str, Any]:
         """
@@ -57,7 +64,6 @@ class DataAnalyzer:
         total_cells = self.df.size
         total_missing = self.df.isna().sum().sum()
         
-        # 避免空DataFrame时的除零警告
         missing_ratio = total_missing / total_cells if total_cells > 0 else 0.0
         
         return {
@@ -89,33 +95,43 @@ class DataAnalyzer:
         Returns:
             列分析结果字典
         """
-        non_na_count = len(col_data) - col_data.isna().sum()
-        unique_count = col_data.nunique(dropna=True)
+        is_all_na = col_data.isna().all()
         
         col_analysis = {
             "name": col_name,
             "dtype": str(col_data.dtype),
-            "inferred_type": self._infer_column_type(col_data),
+            "inferred_type": "unknown" if is_all_na else self._infer_column_type(col_data),
             "total_count": len(col_data),
+        }
+        
+        if is_all_na:
+            col_analysis["is_empty"] = True
+            return col_analysis
+        
+        non_na_count = len(col_data) - col_data.isna().sum()
+        unique_count = col_data.nunique(dropna=True)
+        
+        col_analysis.update({
             "non_na_count": non_na_count,
             "missing_count": col_data.isna().sum(),
             "missing_ratio": col_data.isna().sum() / len(col_data),
             "unique_count": unique_count,
-            "unique_ratio": unique_count / non_na_count if non_na_count > 0 else 0.0
-        }
+            "unique_ratio": unique_count / non_na_count if non_na_count > 0 else 0.0,
+            "is_empty": False
+        })
 
-        # 添加样本值
         col_analysis["sample_values"] = self._get_sample_values(col_data)
 
-        # 根据数据类型添加特定统计
         inferred_type = col_analysis["inferred_type"]
         if inferred_type == "numeric":
             col_analysis["numeric_stats"] = self._get_numeric_stats(col_data)
-            col_analysis["outliers"] = self._detect_outliers(col_data)
+            col_analysis["outliers"] = self._detect_outliers(col_data, method=self.outlier_method)
         elif inferred_type == "categorical":
             col_analysis["categorical_stats"] = self._get_categorical_stats(col_data)
         elif inferred_type == "datetime":
             col_analysis["datetime_stats"] = self._get_datetime_stats(col_data)
+        elif inferred_type == "text":
+            col_analysis["text_stats"] = self._get_text_stats(col_data)
 
         return col_analysis
 
@@ -126,22 +142,17 @@ class DataAnalyzer:
         Returns:
             'numeric', 'categorical', 'datetime', 'text', 或 'unknown'
         """
-        # 检查是否全为空
         if col_data.isna().all():
             return "unknown"
 
-        # 检查是否为日期时间类型
         if pd.api.types.is_datetime64_any_dtype(col_data):
             return "datetime"
 
-        # 检查是否为数值类型
         if pd.api.types.is_numeric_dtype(col_data):
-            # 排除布尔值
             if pd.api.types.is_bool_dtype(col_data):
                 return "categorical"
             return "numeric"
 
-        # 尝试转换为数值
         non_na_data = col_data.dropna()
         if len(non_na_data) > 0:
             try:
@@ -150,25 +161,59 @@ class DataAnalyzer:
             except (ValueError, TypeError):
                 pass
 
-        # 尝试转换为日期时间
         if self._is_datetime_column(non_na_data):
             return "datetime"
 
-        # 检查是否为分类变量（唯一值比例低且数量不多）
         unique_count = non_na_data.nunique()
         unique_ratio = unique_count / len(non_na_data) if len(non_na_data) > 0 else 0
         
-        # 分类判断条件：唯一值比例 < 50% 且 唯一值数量 <= 50
-        # 反之，如果唯一值比例 >= 50% 则视为文本
         if unique_ratio < 0.5 and unique_count <= 50:
             return "categorical"
 
-        # 唯一值比例高或数量多，视为文本
         return "text"
+
+    def _detect_date_format(self, sample_data: pd.Series) -> Optional[str]:
+        """
+        采样检测日期格式
+        
+        Args:
+            sample_data: 样本数据
+        
+        Returns:
+            检测到的日期格式字符串，如果未检测到则返回None
+        """
+        if len(sample_data) == 0:
+            return None
+
+        if self.date_format:
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    pd.to_datetime(sample_data, format=self.date_format, errors="raise")
+                return self.date_format
+            except (ValueError, TypeError):
+                return None
+
+        for fmt in self.COMMON_DATE_FORMATS:
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    pd.to_datetime(sample_data, format=fmt, errors="raise")
+                return fmt
+            except (ValueError, TypeError):
+                continue
+
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                pd.to_datetime(sample_data, errors="raise")
+            return None
+        except (ValueError, TypeError, KeyError):
+            return None
 
     def _is_datetime_column(self, col_data: pd.Series) -> bool:
         """
-        判断列是否为日期时间类型，自动识别常用格式，避免警告
+        判断列是否为日期时间类型
         
         Args:
             col_data: 列数据（已删除空值）
@@ -180,36 +225,15 @@ class DataAnalyzer:
             return False
 
         sample_data = col_data.head(100)
-
-        # 如果用户指定了日期格式，尝试使用该格式
-        if self.date_format:
-            try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    pd.to_datetime(sample_data, format=self.date_format, errors="raise")
-                return True
-            except (ValueError, TypeError):
-                return False
-
-        # 尝试常用日期格式
-        for fmt in self.COMMON_DATE_FORMATS:
-            try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    pd.to_datetime(sample_data, format=fmt, errors="raise")
-                return True
-            except (ValueError, TypeError):
-                continue
-
-        # 最后尝试通用方式，但抑制警告
-        try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                # 尝试推断格式，但不发出警告
-                pd.to_datetime(sample_data, errors="raise", format="mixed")
+        
+        detected_format = self._detect_date_format(sample_data)
+        
+        if detected_format is not None or self._detected_date_format is not None:
+            if detected_format:
+                self._detected_date_format = detected_format
             return True
-        except (ValueError, TypeError, KeyError):
-            return False
+        
+        return False
 
     def _get_sample_values(self, col_data: pd.Series, max_samples: int = 5) -> List[Any]:
         """获取样本值"""
@@ -217,6 +241,37 @@ class DataAnalyzer:
         if len(non_na_data) == 0:
             return []
         return list(non_na_data.head(max_samples))
+
+    def _get_text_stats(self, col_data: pd.Series) -> Dict[str, Any]:
+        """
+        获取文本列的统计信息
+        
+        Args:
+            col_data: 列数据
+        
+        Returns:
+            包含长度统计的字典
+        """
+        non_na_data = col_data.dropna()
+        
+        if len(non_na_data) == 0:
+            return {
+                "count": 0,
+                "min_length": None,
+                "max_length": None,
+                "mean_length": None,
+                "median_length": None
+            }
+        
+        lengths = non_na_data.astype(str).str.len()
+        
+        return {
+            "count": len(lengths),
+            "min_length": int(lengths.min()),
+            "max_length": int(lengths.max()),
+            "mean_length": float(lengths.mean()),
+            "median_length": float(lengths.median())
+        }
 
     def _get_numeric_stats(self, col_data: pd.Series) -> Dict[str, Optional[float]]:
         """获取数值列的统计信息"""
@@ -251,7 +306,6 @@ class DataAnalyzer:
             "variance": float(numeric_data.var()) if len(numeric_data) > 1 else 0.0,
         }
 
-        # 添加偏度和峰度
         if len(numeric_data) > 2:
             stats["skewness"] = float(numeric_data.skew())
             stats["kurtosis"] = float(numeric_data.kurt())
@@ -338,22 +392,20 @@ class DataAnalyzer:
                 "min": None,
                 "max": None,
                 "range_days": None,
-                "frequency": None
+                "frequency": None,
+                "detected_format": self._detected_date_format
             }
 
-        # 尝试使用用户指定的格式或常用格式解析，避免警告
         datetime_data = None
         
-        # 尝试用户指定的格式
-        if self.date_format:
+        if self._detected_date_format:
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
-                    datetime_data = pd.to_datetime(non_na_data, format=self.date_format, errors="coerce").dropna()
+                    datetime_data = pd.to_datetime(non_na_data, format=self._detected_date_format, errors="coerce").dropna()
             except:
                 pass
         
-        # 尝试常用格式
         if datetime_data is None or len(datetime_data) == 0:
             for fmt in self.COMMON_DATE_FORMATS:
                 try:
@@ -362,16 +414,16 @@ class DataAnalyzer:
                         temp_data = pd.to_datetime(non_na_data, format=fmt, errors="coerce").dropna()
                     if len(temp_data) == len(non_na_data):
                         datetime_data = temp_data
+                        self._detected_date_format = fmt
                         break
                 except:
                     continue
         
-        # 最后尝试通用方式，但抑制警告
         if datetime_data is None or len(datetime_data) == 0:
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
-                    datetime_data = pd.to_datetime(non_na_data, errors="coerce", format="mixed").dropna()
+                    datetime_data = pd.to_datetime(non_na_data, errors="coerce").dropna()
             except:
                 datetime_data = pd.Series([])
 
@@ -381,13 +433,13 @@ class DataAnalyzer:
                 "min": None,
                 "max": None,
                 "range_days": None,
-                "frequency": None
+                "frequency": None,
+                "detected_format": self._detected_date_format
             }
 
         sorted_dates = datetime_data.sort_values()
         date_range = sorted_dates.iloc[-1] - sorted_dates.iloc[0]
         
-        # 尝试推断频率
         try:
             freq = pd.infer_freq(datetime_data)
         except:
@@ -398,5 +450,6 @@ class DataAnalyzer:
             "min": str(sorted_dates.iloc[0]),
             "max": str(sorted_dates.iloc[-1]),
             "range_days": float(date_range.total_seconds() / (24 * 3600)),
-            "frequency": freq
+            "frequency": freq,
+            "detected_format": self._detected_date_format
         }

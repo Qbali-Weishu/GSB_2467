@@ -24,6 +24,18 @@ class ReportGenerator:
         else:
             return self._generate_text()
 
+    def save_to_file(self, file_path: str, format_type: str = "markdown"):
+        """
+        保存报告到文件
+        
+        Args:
+            file_path: 输出文件路径
+            format_type: 报告格式 ('markdown' 或 'text')
+        """
+        content = self.generate(format_type)
+        with open(file_path, "w", encoding="utf-8") as f:
+            f.write(content)
+
     def _generate_markdown(self) -> str:
         """生成Markdown格式报告"""
         lines = []
@@ -76,6 +88,19 @@ class ReportGenerator:
             lines.append(f"### 列: `{col_name}`")
             lines.append("")
             
+            if col_info.get("is_empty", False):
+                lines.append("⚠️ **此列为空列（全为空值）**")
+                lines.append("")
+                lines.append("| 属性 | 数值 |")
+                lines.append("|------|------|")
+                lines.append(f"| 数据类型 | {col_info.get('dtype', 'N/A')} |")
+                lines.append(f"| 推断类型 | {self._format_inferred_type(col_info.get('inferred_type', 'unknown'))} |")
+                lines.append(f"| 总行数 | {col_info.get('total_count', 0):,} |")
+                lines.append("")
+                lines.append("---")
+                lines.append("")
+                continue
+            
             lines.append("#### 基本信息")
             lines.append("")
             lines.append("| 属性 | 数值 |")
@@ -83,10 +108,11 @@ class ReportGenerator:
             lines.append(f"| 数据类型 | {col_info.get('dtype', 'N/A')} |")
             lines.append(f"| 推断类型 | {self._format_inferred_type(col_info.get('inferred_type', 'unknown'))} |")
             lines.append(f"| 总行数 | {col_info.get('total_count', 0):,} |")
+            lines.append(f"| 非空行数 | {col_info.get('non_na_count', 0):,} |")
             lines.append(f"| 缺失值数 | {col_info.get('missing_count', 0):,} |")
             lines.append(f"| 缺失比例 | {self._format_percent(col_info.get('missing_ratio', 0))} |")
             lines.append(f"| 唯一值数 | {col_info.get('unique_count', 0):,} |")
-            lines.append(f"| 唯一值比例 | {self._format_percent(col_info.get('unique_ratio', 0))} |")
+            lines.append(f"| 唯一值比例（基于非空） | {self._format_percent(col_info.get('unique_ratio', 0))} |")
             lines.append("")
 
             sample_values = col_info.get("sample_values", [])
@@ -123,7 +149,7 @@ class ReportGenerator:
                 if outliers and outliers.get("count", 0) > 0:
                     lines.append("#### ⚠️ 异常值检测")
                     lines.append("")
-                    lines.append(f"- **检测方法**: {outliers.get('method', 'N/A')}")
+                    lines.append(f"- **检测方法**: {outliers.get('method', 'N/A').upper()}")
                     lines.append(f"- **异常值数量**: {outliers.get('count', 0):,}")
                     lines.append(f"- **异常值比例**: {self._format_percent(outliers.get('ratio', 0))}")
                     lines.append(f"- **下限阈值**: {self._format_number(outliers.get('threshold_low'))}")
@@ -171,7 +197,23 @@ class ReportGenerator:
                     lines.append(f"| 时间跨度 | {datetime_stats.get('range_days', 0):.1f} 天 |")
                 if datetime_stats.get("frequency"):
                     lines.append(f"| 推断频率 | {datetime_stats.get('frequency', 'N/A')} |")
+                if datetime_stats.get("detected_format"):
+                    lines.append(f"| 检测格式 | `{datetime_stats.get('detected_format')}` |")
                 lines.append("")
+
+            elif inferred_type == "text":
+                lines.append("#### 文本统计")
+                lines.append("")
+                text_stats = col_info.get("text_stats", {})
+                if text_stats.get("count", 0) > 0:
+                    lines.append("| 统计量 | 数值 |")
+                    lines.append("|--------|------|")
+                    lines.append(f"| 非空计数 | {text_stats.get('count', 0):,} |")
+                    lines.append(f"| 最短长度 | {text_stats.get('min_length', 0):,} |")
+                    lines.append(f"| 最长长度 | {text_stats.get('max_length', 0):,} |")
+                    lines.append(f"| 平均长度 | {text_stats.get('mean_length', 0):.2f} |")
+                    lines.append(f"| 中位数长度 | {text_stats.get('median_length', 0):.1f} |")
+                    lines.append("")
 
             lines.append("---")
             lines.append("")
@@ -180,13 +222,14 @@ class ReportGenerator:
         lines.append("")
         lines.append("- **推断类型说明**:")
         lines.append("  - `numeric`: 数值型数据")
-        lines.append("  - `categorical`: 分类型数据（唯一值比例低）")
+        lines.append("  - `categorical`: 分类型数据（唯一值比例 < 50% 且唯一值数 <= 50）")
         lines.append("  - `datetime`: 日期时间型数据")
-        lines.append("  - `text`: 文本型数据")
+        lines.append("  - `text`: 文本型数据（唯一值比例 >= 50% 或唯一值数 > 50）")
         lines.append("  - `unknown`: 未知类型（可能全为空）")
         lines.append("")
         lines.append("- **异常值检测方法**:")
         lines.append("  - `IQR`方法: 使用四分位距（Q3-Q1），超出 1.5*IQR 范围视为异常值")
+        lines.append("  - `Z-SCORE`方法: 使用标准分数，超出 ±3 标准差范围视为异常值")
         lines.append("")
 
         return "\n".join(lines)
@@ -243,14 +286,24 @@ class ReportGenerator:
             lines.append("-" * 60)
             lines.append("")
             
+            if col_info.get("is_empty", False):
+                lines.append("⚠️  此列为空列（全为空值）")
+                lines.append("")
+                lines.append(f"  数据类型:     {col_info.get('dtype', 'N/A')}")
+                lines.append(f"  推断类型:     {self._format_inferred_type(col_info.get('inferred_type', 'unknown'))}")
+                lines.append(f"  总行数:       {col_info.get('total_count', 0):,}")
+                lines.append("")
+                continue
+            
             lines.append("基本信息:")
             lines.append(f"  数据类型:     {col_info.get('dtype', 'N/A')}")
             lines.append(f"  推断类型:     {self._format_inferred_type(col_info.get('inferred_type', 'unknown'))}")
             lines.append(f"  总行数:       {col_info.get('total_count', 0):,}")
+            lines.append(f"  非空行数:     {col_info.get('non_na_count', 0):,}")
             lines.append(f"  缺失值数:     {col_info.get('missing_count', 0):,}")
             lines.append(f"  缺失比例:     {self._format_percent(col_info.get('missing_ratio', 0))}")
             lines.append(f"  唯一值数:     {col_info.get('unique_count', 0):,}")
-            lines.append(f"  唯一值比例:   {self._format_percent(col_info.get('unique_ratio', 0))}")
+            lines.append(f"  唯一值比例:   {self._format_percent(col_info.get('unique_ratio', 0))} (基于非空)")
             lines.append("")
 
             sample_values = col_info.get("sample_values", [])
@@ -283,7 +336,7 @@ class ReportGenerator:
                 outliers = col_info.get("outliers", {})
                 if outliers and outliers.get("count", 0) > 0:
                     lines.append("⚠️  异常值检测:")
-                    lines.append(f"  检测方法:    {outliers.get('method', 'N/A')}")
+                    lines.append(f"  检测方法:    {outliers.get('method', 'N/A').upper()}")
                     lines.append(f"  异常值数量:  {outliers.get('count', 0):,}")
                     lines.append(f"  异常值比例:  {self._format_percent(outliers.get('ratio', 0))}")
                     lines.append(f"  下限阈值:    {self._format_number(outliers.get('threshold_low'))}")
@@ -324,6 +377,19 @@ class ReportGenerator:
                     lines.append(f"  时间跨度:    {datetime_stats.get('range_days', 0):.1f} 天")
                 if datetime_stats.get("frequency"):
                     lines.append(f"  推断频率:    {datetime_stats.get('frequency', 'N/A')}")
+                if datetime_stats.get("detected_format"):
+                    lines.append(f"  检测格式:    {datetime_stats.get('detected_format')}")
+                lines.append("")
+
+            elif inferred_type == "text":
+                lines.append("文本统计:")
+                text_stats = col_info.get("text_stats", {})
+                if text_stats.get("count", 0) > 0:
+                    lines.append(f"  非空计数:    {text_stats.get('count', 0):,}")
+                    lines.append(f"  最短长度:    {text_stats.get('min_length', 0):,}")
+                    lines.append(f"  最长长度:    {text_stats.get('max_length', 0):,}")
+                    lines.append(f"  平均长度:    {text_stats.get('mean_length', 0):.2f}")
+                    lines.append(f"  中位数长度:  {text_stats.get('median_length', 0):.1f}")
                 lines.append("")
 
             lines.append("")
@@ -333,14 +399,15 @@ class ReportGenerator:
         lines.append("=" * 60)
         lines.append("")
         lines.append("推断类型说明:")
-        lines.append("  numeric:   数值型数据")
-        lines.append("  categorical: 分类型数据（唯一值比例低）")
-        lines.append("  datetime:  日期时间型数据")
-        lines.append("  text:      文本型数据")
-        lines.append("  unknown:   未知类型（可能全为空）")
+        lines.append("  numeric:     数值型数据")
+        lines.append("  categorical: 分类型数据（唯一值比例 < 50% 且唯一值数 <= 50）")
+        lines.append("  datetime:    日期时间型数据")
+        lines.append("  text:        文本型数据（唯一值比例 >= 50% 或唯一值数 > 50）")
+        lines.append("  unknown:     未知类型（可能全为空）")
         lines.append("")
         lines.append("异常值检测方法:")
-        lines.append("  IQR方法: 使用四分位距（Q3-Q1），超出 1.5*IQR 范围视为异常值")
+        lines.append("  IQR方法:     使用四分位距（Q3-Q1），超出 1.5*IQR 范围视为异常值")
+        lines.append("  Z-SCORE方法: 使用标准分数，超出 ±3 标准差范围视为异常值")
 
         return "\n".join(lines)
 
@@ -363,23 +430,18 @@ class ReportGenerator:
         if value_mb is None or value_mb == 0:
             return "0.00 MB"
         
-        # 小于 0.001 MB，转换为 KB
         if value_mb < 0.001:
             value_kb = value_mb * 1024
             if value_kb < 0.001:
                 value_bytes = value_kb * 1024
                 return f"{value_bytes:.2f} B"
             return f"{value_kb:.4f} KB"
-        # 小于 0.01 MB，显示 4 位小数
         elif value_mb < 0.01:
             return f"{value_mb:.4f} MB"
-        # 小于 0.1 MB，显示 3 位小数
         elif value_mb < 0.1:
             return f"{value_mb:.3f} MB"
-        # 小于 1000 MB，显示 2 位小数
         elif value_mb < 1000:
             return f"{value_mb:.2f} MB"
-        # 大于等于 1000 MB，转换为 GB
         else:
             value_gb = value_mb / 1024
             return f"{value_gb:.2f} GB"
